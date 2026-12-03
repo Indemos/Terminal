@@ -5,6 +5,7 @@ using Core.Grains;
 using Core.Models;
 using Orleans;
 using Simulation.Models;
+using Simulation.Readers;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -32,9 +33,15 @@ namespace Simulation.Grains
   {
     protected Connection state;
     protected CancellationTokenSource cts;
-    protected PriorityQueue<SimStream, long> queue = new();
-    protected ConcurrentDictionary<string, SimStream> docs = new();
-    protected ConcurrentDictionary<string, SimStream> streams = new();
+    protected PriorityQueue<ISummaryReader, long> queue = new();
+    protected ConcurrentDictionary<string, ISummaryReader> docs = new();
+    protected ConcurrentDictionary<string, ISummaryReader> streams = new();
+
+    /// <summary>
+    /// Which tick data reader to use. Defaults to LiteDB (existing behavior).
+    /// Set to MemoryMapped for the flat-binary fast path (requires .ticks files).
+    /// </summary>
+    protected virtual SummaryReaderEnum SummaryReader { get; set; } = SummaryReaderEnum.MemoryMap;
 
     /// <summary>
     /// Setup
@@ -57,8 +64,7 @@ namespace Simulation.Grains
         {
           var name = instrument.Name;
           var instrumentDescriptor = this.GetDescriptor(name);
-          var source = Path.Combine(state.Source, $"{name}.db");
-          var stream = docs[name] = new SimStream(source, name);
+          var stream = docs[name] = SummaryReaderFactory.Create(SummaryReader, state.Source, name);
 
           await Subscribe(instrument);
           await GrainFactory.GetGrain<IDomGrain>(instrumentDescriptor).StoreInstrument(instrument);
@@ -130,7 +136,7 @@ namespace Simulation.Grains
         var instrumentDescriptor = this.GetDescriptor(instrument.Name);
 
         var domGrain = GrainFactory.GetGrain<IDomGrain>(instrumentDescriptor);
-        var instrumentGrain = GrainFactory.GetGrain<ISimInstrumentGrain>(instrumentDescriptor);
+        var instrumentGrain = GrainFactory.GetGrain<IInstrumentGrain>(instrumentDescriptor);
         var optionsGrain = GrainFactory.GetGrain<IOptionsGrain>(instrumentDescriptor);
         var ordersGrain = GrainFactory.GetGrain<ISimOrdersGrain>(descriptor);
         var positionsGrain = GrainFactory.GetGrain<ISimPositionsGrain>(descriptor);
@@ -156,30 +162,29 @@ namespace Simulation.Grains
           await domGrain.Store(summary.Dom);
         }
 
-        if (summary.Options is not null)
+        if (summary.Options is not null && summary.Options.Count is not 0)
         {
           await optionsGrain.Store(summary.Options);
-        }
 
-        if (summaryInstrument is not null)
-        {
           var orders = await ordersGrain.Orders(default);
           var positions = await positionsGrain.Positions(default);
           var ordersMap = orders.Data.GroupBy(o => o.Operation.Instrument.Name).ToDictionary(o => o.Key);
           var positionsMap = positions.Data.GroupBy(o => o.Operation.Instrument.Name).ToDictionary(o => o.Key);
           var optionsMap = summary.Options.Where(o => ordersMap.ContainsKey(o.Name) || positionsMap.ContainsKey(o.Name));
-          var groupResponse = await instrumentGrain.Send(summaryInstrument with { Name = instrument.Name });
-          var group = groupResponse.Data;
-
-          await ordersGrain.Tap(group);
-          await positionsGrain.Tap(group);
 
           foreach (var option in optionsMap)
           {
             await ordersGrain.Tap(option);
             await positionsGrain.Tap(option);
           }
+        }
 
+        if (summaryInstrument is not null)
+        {
+          var group = summaryInstrument with { Name = instrument.Name };
+
+          await ordersGrain.Tap(group);
+          await positionsGrain.Tap(group);
           await observer.StreamInstrument(group);
         }
 

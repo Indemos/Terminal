@@ -1,7 +1,9 @@
 using Canvas.Core.Models;
+using Canvas.Core.Services;
 using Canvas.Core.Shapes;
 using Core.Conventions;
 using Core.Enums;
+using Core.Extensions;
 using Core.Models;
 using Core.Services;
 using Microsoft.AspNetCore.Components;
@@ -22,6 +24,7 @@ namespace Dashboard.Pages
     [Inject] protected virtual IJSRuntime RuntimeService { get; set; }
     [Inject] protected virtual IClusterClient Connector { get; set; }
     [Inject] protected virtual IConfiguration Configuration { get; set; }
+    [Inject] protected virtual SchedulerService Scheduler { get; set; }
     [Inject] protected virtual StateService State { get; set; }
 
     /// <summary>
@@ -63,8 +66,8 @@ namespace Dashboard.Pages
 
             foreach (var adapter in Adapters.Values)
             {
-              adapter.OnDomOrder = OnDomUpdate;
-              adapter.OnInstrument = OnTradeUpdate;
+              adapter.OnDomOrder = o => Scheduler.Send(() => OnDomUpdate(o));
+              adapter.OnInstrument = o => Scheduler.Send(() => OnTradeUpdate(o));
             }
           }
         });
@@ -91,7 +94,7 @@ namespace Dashboard.Pages
       var item = index <= 0 ? items.FirstOrDefault()?.X : items.LastOrDefault()?.X;
       var stamp = (long)(items.ElementAtOrDefault(index)?.X ?? item ?? DateTime.Now.Ticks);
 
-      return $"{new DateTime(stamp):MMM d HH:mm}";
+      return $"{stamp.ToDateTime():MMM d HH:mm}";
     }
 
     /// <summary>

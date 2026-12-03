@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace Simulation.Models
 {
-  public record Summary
+  public partial record Summary
   {
     /// <summary>
     /// ID
